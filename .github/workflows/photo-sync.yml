@@ -5,6 +5,15 @@ on:
   schedule:
     - cron: "*/10 * * * *"
   workflow_dispatch:
+    inputs:
+      history:
+        description: "Also take every picture already in the channel (ones with a cross-mark reaction are left out)"
+        type: boolean
+        default: false
+      replace:
+        description: "Start over: remove the current pictures first, so the channel becomes the whole slideshow (needs history)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -33,6 +42,8 @@ jobs:
           DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN }}
           DISCORD_CHANNEL_ID: ${{ vars.DISCORD_CHANNEL_ID }}
           SYNC_HISTORY: ${{ vars.SYNC_HISTORY }}
+          SYNC_HISTORY_NOW: ${{ inputs.history }}
+          SYNC_REPLACE: ${{ inputs.replace }}
         run: python tools/photo_sync.py
 
       - name: Save and publish
