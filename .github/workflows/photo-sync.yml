@@ -1,0 +1,53 @@
+# Every 10 minutes: new pictures from the Discord channel -> p33.jpg, p34.jpg ... in this repo (see tools/photo_sync.py)
+name: Photo sync
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+
+concurrency:
+  group: photo-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: pip install pillow==11.0.0 requests==2.32.3
+
+      - name: Fetch new pictures
+        env:
+          DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN }}
+          DISCORD_CHANNEL_ID: ${{ vars.DISCORD_CHANNEL_ID }}
+          SYNC_HISTORY: ${{ vars.SYNC_HISTORY }}
+        run: python tools/photo_sync.py
+
+      - name: Save and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "Photo Sync"
+          git config user.email "photo-sync@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "nothing new"
+          else
+            git commit -m "New photos from Discord"
+            git push
+            # make sure the Pages site (what the world reads) rebuilds right away
+            curl -s -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${{ github.repository }}/pages/builds" || true
+          fi
