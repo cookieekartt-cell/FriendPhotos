@@ -14,6 +14,10 @@ on:
         description: "Start over: remove the current pictures first, so the channel becomes the whole slideshow (needs history)"
         type: boolean
         default: false
+      reread:
+        description: "Read again everything after the newest picture already taken (finds forwarded / linked pictures an older version skipped)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -35,7 +39,10 @@ jobs:
           python-version: "3.12"
 
       - name: Install
-        run: pip install pillow==11.0.0 requests==2.32.3
+        run: |
+          pip install pillow==11.0.0 requests==2.32.3
+          # iPhone HEIC / AVIF photos; optional - a failure here must not stop the sync
+          pip install pillow-heif || echo "pillow-heif not installed - HEIC photos will be skipped"
 
       - name: Fetch new pictures
         env:
@@ -44,6 +51,7 @@ jobs:
           SYNC_HISTORY: ${{ vars.SYNC_HISTORY }}
           SYNC_HISTORY_NOW: ${{ inputs.history }}
           SYNC_REPLACE: ${{ inputs.replace }}
+          SYNC_REREAD: ${{ inputs.reread }}
         run: python tools/photo_sync.py
 
       - name: Save and publish
