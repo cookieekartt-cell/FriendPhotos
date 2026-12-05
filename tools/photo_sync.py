@@ -186,7 +186,12 @@ def in_done_ranges(mid, ranges):
     return any(int(a) < i <= int(b) for a, b in ranges)
 
 
-def run(token, channel, folder=".", history=False, history_now=False, replace=False, reread=False, convert=to_jpg, fetch=download):
+def snowflake_at(unix_seconds):
+    """The Discord message id for a moment in time (messages after it are newer than that moment)."""
+    return str(max(0, int(unix_seconds * 1000) - 1420070400000) << 22)
+
+
+def run(token, channel, folder=".", history=False, history_now=False, replace=False, reread=False, reread_days=0.0, convert=to_jpg, fetch=download):
     """history: on the very first run also take older pictures. history_now: read the whole channel again now
     (pictures already copied are not copied twice). replace (only with history_now): remove the current pictures
     first, so the channel becomes the whole slideshow from p01."""
@@ -209,6 +214,9 @@ def run(token, channel, folder=".", history=False, history_now=False, replace=Fa
         state["next"] = highest_existing(folder) % MAX_SLOTS + 1
     if history_now:
         state["last_id"] = "0"
+    elif reread_days > 0:
+        state["last_id"] = snowflake_at(time.time() - reread_days * 86400)
+        log(f"reread: reading again the last {reread_days:g} days (after message {state['last_id']}); pictures already taken are not copied again")
     elif reread:
         ids = [int(s) for s in seen if str(s).isdigit()]
         if ids:
@@ -286,4 +294,5 @@ if __name__ == "__main__":
         history=os.environ.get("SYNC_HISTORY", "").strip() == "1",
         history_now=os.environ.get("SYNC_HISTORY_NOW", "").strip().lower() == "true",
         replace=os.environ.get("SYNC_REPLACE", "").strip().lower() == "true",
-        reread=os.environ.get("SYNC_REREAD", "").strip().lower() == "true")
+        reread=os.environ.get("SYNC_REREAD", "").strip().lower() == "true",
+        reread_days=float(os.environ.get("SYNC_REREAD_DAYS", "").strip() or 0))
