@@ -10,9 +10,13 @@ Also keeps count.txt (how many pictures p01.. there are, no gaps) for the world'
 State (committed with the pictures): photo_sync_state.json
   last_id  newest Discord message already looked at
   next     number the next picture gets; after p99 it starts again at p01, replacing the oldest
-Rules: image attachments only; spoiler-marked pictures (SPOILER_...) and posts by other automated accounts are
-skipped; very small images (< 200 px) are skipped; every picture is turned upright, flattened to JPG and shrunk to
-at most 1600 px (VRChat refuses pictures over 2048 px).
+Rules: pictures uploaded to a message, pictures in FORWARDED messages, and pictures shown from links (image links,
+GIF links, picture cards of sites like X / Instagram - not video thumbnails such as YouTube); spoiler-marked pictures
+(SPOILER_...) and posts by other automated accounts are skipped; very small images (< 200 px) are skipped; iPhone
+HEIC / AVIF photos are read too (pillow-heif); every picture is turned upright, flattened to JPG and shrunk to at most
+1600 px (VRChat refuses pictures over 2048 px). Every message without a usable picture is logged with the reason.
+Manual run option "reread": read again everything after the newest picture already taken (pictures already copied
+are never copied twice) - for posts an older version of this script did not understand.
 """
 import io
 import json
@@ -28,7 +32,8 @@ MAX_SLOTS = 99
 MAX_SIDE = 1600
 MIN_SIDE = 200
 STATE = "photo_sync_state.json"
-EXTS = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp")
+EXTS = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic", ".heif", ".avif")
+EMBED_TYPES = ("image", "gifv", "rich", "article")   # link previews that carry a picture; "video" (YouTube...) is left out
 UA = "DiscordBot (https://github.com/cookieekartt-cell/FriendPhotos, 1.0)"   # format Discord requires
 
 
@@ -75,9 +80,44 @@ def is_picture(att):
     return ctype.startswith("image/") or name.endswith(EXTS)
 
 
+def pictures_in(m):
+    """Every picture a message carries: (key, url, name). key = the attachment id, or message id + position for a
+    picture from a link (those have no id of their own). Covers the message itself and messages forwarded in it."""
+    out = []
+    parts = [m] + [s.get("message") or {} for s in m.get("message_snapshots", []) or []]
+    for k, part in enumerate(parts):
+        for att in part.get("attachments", []) or []:
+            if is_picture(att):
+                out.append((str(att.get("id")), att.get("url") or att.get("proxy_url"), att.get("filename")))
+        for i, e in enumerate(part.get("embeds", []) or []):
+            if (e.get("type") or "rich") not in EMBED_TYPES:
+                continue
+            media = e.get("image") or e.get("thumbnail") or {}
+            url = media.get("proxy_url") or media.get("url")
+            if url:
+                out.append((f"{m['id']}:{k}:e{i}", url, f"link picture {i + 1}" + (f" ({e.get('provider', {}).get('name')})" if e.get("provider") else "")))
+    return out
+
+
+def why_nothing(m):
+    """A short reason for the log when a message has no usable picture."""
+    bits = []
+    for part in [m] + [s.get("message") or {} for s in m.get("message_snapshots", []) or []]:
+        for att in part.get("attachments", []) or []:
+            bits.append(f"file {att.get('filename')} ({att.get('content_type') or '?'})")
+        for e in part.get("embeds", []) or []:
+            bits.append(f"link preview type {e.get('type')}" + ("" if (e.get("image") or e.get("thumbnail")) else " without picture"))
+    return ", ".join(bits) if bits else "text only"
+
+
 def to_jpg(data):
     """Upright, flattened, at most MAX_SIDE px, JPEG bytes; None if not a usable picture."""
     from PIL import Image, ImageOps   # imported here so the logic can be tested without Pillow
+    try:
+        from pillow_heif import register_heif_opener   # iPhone HEIC / AVIF; optional
+        register_heif_opener()
+    except Exception:
+        pass
     try:
         im = Image.open(io.BytesIO(data))
         im.seek(0)                                    # first frame of a GIF
@@ -146,7 +186,7 @@ def in_done_ranges(mid, ranges):
     return any(int(a) < i <= int(b) for a, b in ranges)
 
 
-def run(token, channel, folder=".", history=False, history_now=False, replace=False, convert=to_jpg, fetch=download):
+def run(token, channel, folder=".", history=False, history_now=False, replace=False, reread=False, convert=to_jpg, fetch=download):
     """history: on the very first run also take older pictures. history_now: read the whole channel again now
     (pictures already copied are not copied twice). replace (only with history_now): remove the current pictures
     first, so the channel becomes the whole slideshow from p01."""
@@ -169,6 +209,13 @@ def run(token, channel, folder=".", history=False, history_now=False, replace=Fa
         state["next"] = highest_existing(folder) % MAX_SLOTS + 1
     if history_now:
         state["last_id"] = "0"
+    elif reread:
+        ids = [int(s) for s in seen if str(s).isdigit()]
+        if ids:
+            state["last_id"] = str(max(ids))
+            log(f"reread: reading again everything after the newest picture already taken (attachment {state['last_id']})")
+        else:
+            log("reread: no picture remembered yet - nothing to read again")
     if "last_id" not in state:
         if history:
             state["last_id"] = "0"
@@ -182,6 +229,7 @@ def run(token, channel, folder=".", history=False, history_now=False, replace=Fa
     msgs = messages_after(token, channel, state["last_id"])
     # every usable picture, oldest first
     todo = []
+    queued = set()        # the same picture twice in one batch (e.g. a post and its forward) is taken once
     for m in msgs:
         if m.get("author", {}).get("bot"):
             continue
@@ -190,26 +238,32 @@ def run(token, channel, folder=".", history=False, history_now=False, replace=Fa
             continue
         if in_done_ranges(m["id"], ranges):
             continue
-        for att in m.get("attachments", []):
-            if is_picture(att) and str(att.get("id")) not in seen:
-                todo.append((m, att))
+        pics = pictures_in(m)
+        if not pics:
+            log(f"   message {m['id']}: no picture ({why_nothing(m)})")
+        for key, url, name in pics:
+            if key in seen or key in queued:
+                continue
+            queued.add(key)
+            todo.append((m, key, url, name))
     if len(todo) > MAX_SLOTS:
         log(f"   {len(todo)} pictures - only the newest {MAX_SLOTS} fit, the {len(todo) - MAX_SLOTS} oldest are left out")
         todo = todo[-MAX_SLOTS:]
     added = 0
-    for m, att in todo:
+    for m, key, url, name in todo:
         try:
-            jpg = convert(fetch(att["url"]))
+            jpg = convert(fetch(url))
         except Exception as e:
-            log("   download failed:", att.get("filename"), e)
+            log("   download failed:", name, e)
             continue
-        seen.append(str(att.get("id")))
+        seen.append(key)
         if not jpg:
+            log(f"   message {m['id']}: {name} not usable (unreadable or under {MIN_SIDE} px)")
             continue
         n = state["next"]
         with open(os.path.join(folder, f"p{n:02d}.jpg"), "wb") as fh:
             fh.write(jpg)
-        log(f"p{n:02d}.jpg <- {att.get('filename')} ({len(jpg) // 1024} KB) from message {m['id']}")
+        log(f"p{n:02d}.jpg <- {name} ({len(jpg) // 1024} KB) from message {m['id']}")
         state["next"] = n % MAX_SLOTS + 1
         added += 1
     if msgs:
@@ -231,4 +285,5 @@ if __name__ == "__main__":
     run(token, channel,
         history=os.environ.get("SYNC_HISTORY", "").strip() == "1",
         history_now=os.environ.get("SYNC_HISTORY_NOW", "").strip().lower() == "true",
-        replace=os.environ.get("SYNC_REPLACE", "").strip().lower() == "true")
+        replace=os.environ.get("SYNC_REPLACE", "").strip().lower() == "true",
+        reread=os.environ.get("SYNC_REREAD", "").strip().lower() == "true")
