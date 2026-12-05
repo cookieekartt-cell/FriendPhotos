@@ -18,6 +18,10 @@ on:
         description: "Read again everything after the newest picture already taken (finds forwarded / linked pictures an older version skipped)"
         type: boolean
         default: false
+      reread_days:
+        description: "Or: read again the last this-many days (e.g. 2); pictures already taken are not copied twice"
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -52,6 +56,7 @@ jobs:
           SYNC_HISTORY_NOW: ${{ inputs.history }}
           SYNC_REPLACE: ${{ inputs.replace }}
           SYNC_REREAD: ${{ inputs.reread }}
+          SYNC_REREAD_DAYS: ${{ inputs.reread_days }}
         run: python tools/photo_sync.py
 
       - name: Save and publish
