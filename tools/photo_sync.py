@@ -107,6 +107,31 @@ def moving_url(url, ctype=""):
     return url if (ctype or "").lower() in ("image/gif", "image/apng") or path.endswith(MOVING_EXTS) else None
 
 
+PNG_SIG = b"\x89PNG\r\n\x1a\n"
+
+
+def is_apng(data):
+    """An animated PNG (Discord calls those image/png and keeps the .png name): a PNG whose animation-control chunk
+    (acTL, at least two frames) comes before its picture data."""
+    if not data or data[:8] != PNG_SIG:
+        return False
+    i = 8
+    while i + 8 <= len(data):
+        size = int.from_bytes(data[i:i + 4], "big")
+        kind = data[i + 4:i + 8]
+        if kind == b"acTL":
+            return size >= 8 and int.from_bytes(data[i + 8:i + 12], "big") >= 2
+        if kind in (b"IDAT", b"IEND"):
+            return False
+        i += 12 + size
+    return False
+
+
+def maybe_png(url):
+    """A .png link: it may be an animated PNG - only its contents tell."""
+    return urlparse(url or "").path.lower().endswith(".png")
+
+
 def pictures_in(m):
     """Every picture a message carries: (key, url, name, moving). key = the attachment id, or message id + position
     for a picture from a link (those have no id of their own). url = a still picture; moving = where the moving
@@ -496,6 +521,8 @@ def run(token, channel, folder=".", history=False, history_now=False, replace=Fa
             fh.write(jpg)
         log(f"p{n:02d}.jpg <- {name} ({len(jpg) // 1024} KB) from message {m['id']}")
         drop_moving(folder, anim, n)
+        if not moving and is_apng(data):
+            moving = url                  # an animated PNG: the moving version is the same file
         if moving:
             try:
                 sheet = animate(data if moving == url else fetch(moving))
@@ -533,22 +560,36 @@ def regif(token, channel, folder=".", fetch=download, animate=make_sheet, signat
                 stills[int(mm.group(1))] = s
     msgs = messages_after(token, channel, "0")
     log(f"regif: {len(msgs)} messages, {len(stills)} stills without a moving version")
-    cands, done_urls = [], set()
+    cands, done_urls, pngs, apngs = [], set(), 0, 0
     for m in msgs:
         if m.get("author", {}).get("bot") or skipped_by_reaction(m):
             continue
         for key, url, name, moving in pictures_in(m):
-            if not moving or moving in done_urls:
+            data = None
+            if not moving and maybe_png(url) and url not in done_urls:
+                # a .png may be animated: fetch it and look
+                done_urls.add(url)
+                try:
+                    data = fetch(url)
+                except Exception as e:
+                    log(f"   {name} (message {m['id']}): failed - {e}")
+                    continue
+                pngs += 1
+                if not is_apng(data):
+                    continue
+                apngs += 1
+                moving = url
+            if not moving or (data is None and moving in done_urls):
                 continue
             done_urls.add(moving)
             try:
-                sheet = animate(fetch(moving))
+                sheet = animate(data if data is not None else fetch(moving))
             except Exception as e:
                 log(f"   {name} (message {m['id']}): failed - {e}")
                 continue
             if sheet:
                 cands.append((key, name, m["id"], sheet))
-    log(f"regif: {len(cands)} moving pictures in the channel")
+    log(f"regif: {len(cands)} moving pictures in the channel ({pngs} PNG files looked at, {apngs} of them animated)")
     found = 0
     for n, (sw, sh, sg) in sorted(stills.items()):
         best = None
