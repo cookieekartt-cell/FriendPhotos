@@ -1,0 +1,6 @@
+# moving pictures: pNN cols rows frames ms-per-frame sheet-width sheet-height (the frames are in aNN.jpg)
+p86 6 6 36 84 1956 2040
+p87 10 7 64 100 2040 1960
+p88 3 4 10 70 1494 1992
+p89 5 5 21 67 2040 2040
+p90 7 7 47 100 2044 2044
