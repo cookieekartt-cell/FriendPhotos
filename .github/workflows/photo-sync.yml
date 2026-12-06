@@ -22,6 +22,10 @@ on:
         description: "Or: read again the last this-many days (e.g. 2); pictures already taken are not copied twice"
         type: string
         default: ""
+      regif:
+        description: "Make the moving versions of GIFs taken as stills before (reads the whole channel)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -34,7 +38,7 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -47,6 +51,8 @@ jobs:
           pip install pillow==11.0.0 requests==2.32.3
           # iPhone HEIC / AVIF photos; optional - a failure here must not stop the sync
           pip install pillow-heif || echo "pillow-heif not installed - HEIC photos will be skipped"
+          # ffmpeg for moving pictures (GIFs -> frame sheets); optional - without it they stay stills
+          pip install imageio-ffmpeg || echo "imageio-ffmpeg not installed - moving pictures stay stills"
 
       - name: Fetch new pictures
         env:
@@ -57,6 +63,7 @@ jobs:
           SYNC_REPLACE: ${{ inputs.replace }}
           SYNC_REREAD: ${{ inputs.reread }}
           SYNC_REREAD_DAYS: ${{ inputs.reread_days }}
+          SYNC_REGIF: ${{ inputs.regif }}
         run: python tools/photo_sync.py
 
       - name: Save and publish
